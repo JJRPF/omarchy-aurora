@@ -9,8 +9,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'overlay/usr/lib/omarchy-aurora/previous-kernel'
 HOOKS = ROOT / 'overlay/usr/share/libalpm/hooks'
+PRE_HOOKS = ROOT / 'overlay/etc/boot/hooks/pre.d'
+PRE_HOOK = PRE_HOOKS / '30-omarchy-aurora-previous-kernel'
 CLEANUP_DROPIN = ROOT / 'overlay/usr/lib/systemd/system/linux-modules-cleanup.service.d/omarchy-aurora-previous-kernel.conf'
 OLD, NEW = '7.3.0-1-99-ARCH', '7.4.0-1-1-ARCH'
+MARGIN = 4 * 1024 * 1024
 # limine-entry-tool, as far as this script uses it.
 TOOL = '''#!/bin/bash
 echo "$*" >>"$FAKE/log"
@@ -45,10 +48,43 @@ class PreviousKernel(unittest.TestCase):
         self.install(OLD)
         self.write_uki(OLD)
 
-    def free(self, size):
+    def free(self, size, after_drop=None):
         path = self.base / 'bin/df'
-        path.write_text(f'#!/bin/bash\nprintf "Avail\\n%s\\n" {size}\n')
+        if after_drop is None:
+            path.write_text(f'#!/bin/bash\nprintf "Avail\\n%s\\n" {size}\n')
+        else:
+            path.write_text(f'#!/bin/bash\n[[ -e "{self.previous}" ]] && s={size} || s={after_drop}\n'
+                            'printf "Avail\\n%s\\n" "$s"\n')
         path.chmod(0o755)
+
+    def env(self, running=OLD, pacman='', extra=None):
+        result = dict(
+            os.environ, PATH=f'{self.base / "bin"}:{os.environ["PATH"]}', FAKE=str(self.base),
+            OMARCHY_AURORA_ESP=str(self.esp), OMARCHY_AURORA_MACHINE_ID=str(self.base / 'machine-id'),
+            OMARCHY_AURORA_LIMINE_GATE=str(self.base / 'gate'),
+            OMARCHY_AURORA_LIMINE_DEFAULT=str(self.base / 'limine'), OMARCHY_AURORA_KEEP_OFF=str(self.off),
+            OMARCHY_AURORA_MODULES=str(self.modules), OMARCHY_AURORA_KEPT=str(self.kept),
+            OMARCHY_AURORA_ENTRY_TOOL=str(self.base / 'tool'), OMARCHY_AURORA_PACMAN=pacman,
+            OMARCHY_AURORA_RUNNING=running, OMARCHY_AURORA_PREVIOUS_KERNEL=str(SCRIPT))
+        result.pop('HOOK_CALLER', None)
+        if extra:
+            result.update(extra)
+        return result
+
+    def run_script(self, mode, running=OLD, pacman='', status=0, extra_env=None):
+        result = subprocess.run(['bash', str(SCRIPT), mode], capture_output=True, text=True,
+                                env=self.env(running, pacman, extra_env))
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, '')
+        return result.stdout
+
+    def run_pre_hook(self, caller, running=NEW, pacman='', status=0):
+        extra = {} if caller is None else {'HOOK_CALLER': caller}
+        result = subprocess.run([str(PRE_HOOK)], capture_output=True, text=True,
+                                env=self.env(running, pacman, extra))
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, '')
+        return result.stdout
 
     def write_uki(self, release, path=None):
         (self.base / 'uname').write_bytes(release.encode())
@@ -64,18 +100,6 @@ class PreviousKernel(unittest.TestCase):
         (directory / 'pkgbase').write_text('linux-aurora\n')
         if generation:
             (directory / 'dtb-abi').write_text(f'{generation}\n')
-
-    def run_script(self, mode, running=OLD, pacman=''):
-        result = subprocess.run(['bash', str(SCRIPT), mode], capture_output=True, text=True, env=dict(
-            os.environ, PATH=f'{self.base / "bin"}:{os.environ["PATH"]}', FAKE=str(self.base),
-            OMARCHY_AURORA_ESP=str(self.esp), OMARCHY_AURORA_LIMINE_GATE=str(self.base / 'gate'),
-            OMARCHY_AURORA_LIMINE_DEFAULT=str(self.base / 'limine'), OMARCHY_AURORA_KEEP_OFF=str(self.off),
-            OMARCHY_AURORA_MODULES=str(self.modules), OMARCHY_AURORA_KEPT=str(self.kept),
-            OMARCHY_AURORA_ENTRY_TOOL=str(self.base / 'tool'), OMARCHY_AURORA_PACMAN=pacman,
-            OMARCHY_AURORA_RUNNING=running))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, '')
-        return result.stdout
 
     def update(self, old=OLD, new=NEW, running=OLD, written=True, generation=None):
         """One transaction: our first hook, pacman, limine-mkinitcpio-hook, our second hook."""
@@ -297,6 +321,116 @@ class PreviousKernel(unittest.TestCase):
             self.assertIn('Target = usr/lib/modules/*/vmlinuz\n', text)
             self.assertNotIn('AbortOnFail', text)
         self.assertTrue(os.access(SCRIPT, os.X_OK))
+        self.assertTrue(os.access(PRE_HOOK, os.X_OK))
+        order = ['10-limine-reset-enroll', '20-omarchy-aurora-cmdline', PRE_HOOK.name]
+        self.assertEqual(order, sorted(order))
+
+    def test_non_kernel_rebuild_drops_previous_kernel_when_short_on_room(self):
+        # Simulates installing a DKMS package or running limine-update after a kernel update.
+        self.update()
+        uki_size = self.uki.stat().st_size
+        prev_size = self.previous.stat().st_size
+        # Free space is short (below size + margin), but dropping previous makes enough room.
+        self.free(uki_size + MARGIN - 1024, after_drop=uki_size + MARGIN + prev_size)
+        out = self.run_pre_hook('limine-mkinitcpio-install', running=NEW)
+        self.assertIn(f'dropped linux-aurora-previous ({OLD})', out)
+        self.assertEqual(self.entries(), ['//linux-aurora'])
+        self.assertFalse(self.previous.exists())
+        self.assertEqual([path.name for path in self.modules.iterdir()], [NEW])
+        # Called inside limine-mkinitcpio-install: must avoid mutex deadlock and hook recursion.
+        last_call = (self.base / 'log').read_text().splitlines()[-1]
+        self.assertIn('--remove-uki linux-aurora-previous', last_call)
+        self.assertIn('--no-mutex', last_call)
+        self.assertIn('--no-hooks', last_call)
+
+    def test_non_kernel_rebuild_keeps_previous_kernel_when_room_is_plenty(self):
+        self.update()
+        size = self.uki.stat().st_size
+        self.free(size + size // 4 + MARGIN + 1)
+        self.assertEqual(self.run_pre_hook('limine-mkinitcpio-install', running=NEW), '')
+        self.assertTrue(self.previous.exists())
+        self.assertEqual(self.entries(), ['//linux-aurora', '//linux-aurora-previous'])
+        self.assertTrue((self.modules / OLD / 'driver.ko').exists())
+
+    def test_non_kernel_rebuild_uses_same_drop_threshold_as_keep(self):
+        self.update()
+        size = self.uki.stat().st_size
+        prev_size = self.previous.stat().st_size
+        # Above size + margin, but at keep's 1.25*size + margin threshold.
+        self.free(size + size // 4 + MARGIN, after_drop=size + size // 4 + MARGIN + prev_size)
+        out = self.run_pre_hook('limine-mkinitcpio-install', running=NEW)
+        self.assertIn('dropped linux-aurora-previous', out)
+        self.assertFalse(self.previous.exists())
+
+    def test_non_kernel_rebuild_does_not_drop_running_previous_kernel(self):
+        self.update()
+        size = self.uki.stat().st_size
+        self.free(size + MARGIN - 1024)
+        out = self.run_pre_hook('limine-mkinitcpio-install', running=OLD, status=100)
+        self.assertTrue(self.previous.exists())
+        self.assertEqual(self.entries(), ['//linux-aurora', '//linux-aurora-previous'])
+        self.assertIn('nothing on', out)
+        self.assertIn(f'kept linux-aurora-previous ({OLD}) because this Mac is running it', out)
+        self.assertIn('previous-kernel forget', out)
+        self.assertIn('still starts normally', out)
+        self.assertIn('sudo limine-update', out)
+
+    def test_non_kernel_rebuild_keeps_previous_if_dropping_still_leaves_no_room(self):
+        self.update()
+        # Even adding previous's size cannot reach size + margin + 1.
+        self.free(MARGIN - 1024)
+        out = self.run_pre_hook('limine-mkinitcpio-install', running=NEW, status=100)
+        self.assertTrue(self.previous.exists())
+        self.assertEqual(self.entries(), ['//linux-aurora', '//linux-aurora-previous'])
+        self.assertNotIn('dropped linux-aurora-previous', out)
+        self.assertIn('rebuild skipped, nothing on', out)
+        self.assertIn('still starts normally', out)
+
+    def test_non_kernel_rebuild_stops_without_room_even_with_no_previous_kernel(self):
+        self.off.touch()
+        size = self.uki.stat().st_size
+        self.free(size + MARGIN)
+        out = self.run_pre_hook('limine-mkinitcpio-install', running=OLD, status=100)
+        self.assertIn('rebuild skipped, nothing on', out)
+        self.assertIn('1 byte more', out)
+        self.assertIn(f'existing start file ({OLD}) is intact and this Mac still starts normally', out)
+        self.assertNotIn('limine-snapper-remove', out)
+        # With snapshot UKIs on the ESP, mention how to remove them from the menu.
+        (self.base / 'machine-id').write_text('a' * 32 + '\n')
+        history = self.esp / ('a' * 32) / 'limine_history'
+        history.mkdir(parents=True)
+        shutil.copy(self.uki, history / 'omarchy_linux-aurora.efi_sha256_1')
+        out = self.run_pre_hook('limine-mkinitcpio-install', running=OLD, status=100)
+        self.assertIn('limine-snapper-remove', out)
+
+    def test_prepare_warning_is_accurate_when_old_modules_are_gone(self):
+        # Kernel upgrade with no-previous-kernel and old modules removed before rebuild.
+        self.off.touch()
+        shutil.rmtree(self.modules / OLD)
+        self.install(NEW)
+        size = self.uki.stat().st_size
+        self.free(size + MARGIN)
+        out = self.run_pre_hook('limine-mkinitcpio-install', running=OLD, status=100)
+        self.assertNotIn('still starts normally', out)
+        self.assertIn('its modules are no longer installed', out)
+        self.assertIn('before restarting', out)
+
+    def test_prepare_allows_initial_uki_creation_and_grub_systems(self):
+        self.uki.unlink()
+        self.free(1000)
+        self.assertEqual(self.run_pre_hook('limine-mkinitcpio-install', running=OLD), '')
+        self.write_uki(OLD)
+        (self.base / 'gate').unlink()
+        self.assertEqual(self.run_pre_hook('limine-mkinitcpio-install', running=OLD), '')
+
+    def test_pre_hook_only_acts_for_limine_mkinitcpio_install(self):
+        self.update()
+        self.free(1000)
+        for caller in (None, 'limine-install', 'limine-entry-tool', 'limine-mkinitcpio-remove',
+                       'limine-snapper-sync'):
+            with self.subTest(caller=caller):
+                self.assertEqual(self.run_pre_hook(caller, running=NEW, status=0), '')
+                self.assertTrue(self.previous.exists())
 
 
 if __name__ == '__main__':
