@@ -65,6 +65,34 @@ for name in omarchy-settings omarchy omarchy-mac omarchy-aurora; do
   chroot "$stage" runuser -u builder -- bash -euo pipefail -c \
     'cd "/build/aurora/packages/$1"; makepkg --printsrcinfo >/dev/null' metadata "$name"
 done
+# Work around a fixed 3 s sleep in omarchy-mac-pkgs 7c609e42's white-point
+# test that finishes ~3.3 s inside the build chroot (fixed upstream in
+# omacom/omarchy-mac-pkgs#400 / 5e211aa8). No-op once Edge passes 5e211aa8.
+python3 - "$stage/build/mac/omarchy-mac/test/display-white-point-auto-test.sh" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+if not path.is_file():
+    raise SystemExit(0)
+text = path.read_text()
+old = (
+    'for _ in $(seq 100); do (( $(screen) < 6500 )) && break; "$REAL_SLEEP" 0.1; done\n'
+    '"$REAL_SLEEP" 3\n'
+)
+new = (
+    'for _ in $(seq 150); do\n'
+    '  _tail=$(tail -n 2 "$CALLS" 2>/dev/null || true)\n'
+    '  if [[ $_tail == *$\'\\n\'"shell -q nightlight refresh" && ${_tail%%$\'\\n\'*} =~ ^temperature\\ ([0-9]+)$ ]] &&\n'
+    '     (( BASH_REMATCH[1] >= 5500 && BASH_REMATCH[1] <= 5650 )); then\n'
+    '    break\n'
+    '  fi\n'
+    '  "$REAL_SLEEP" 0.1\n'
+    'done\n'
+)
+if old in text:
+    path.write_text(text.replace(old, new, 1))
+PY
 # Fedora exports container=oci; upstream fixtures use that name for their
 # synthetic iBoot container path. Do not inject the host value into the suite.
 chroot "$stage" runuser -u builder -- env -u container OMARCHY_TEST_RUNTIME=/build/runtime \
