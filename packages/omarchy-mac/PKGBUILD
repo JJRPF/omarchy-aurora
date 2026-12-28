@@ -1,6 +1,6 @@
 pkgname=omarchy-mac
 pkgver=0.2.14
-pkgrel=5.1
+pkgrel=6.1
 pkgdesc='Current Omarchy Mac support on the Aurora hardware stack'
 arch=('aarch64')
 license=('MIT')
@@ -44,18 +44,12 @@ EOF
   sed -i 's|^ConditionPathExists=/etc/omarchy-mac/touchid-on$|ConditionPathExists=/dev/sep-bio|' "$rearm_dropin"
   ! grep -qFx -- "$touchid_gate" "$rearm_dropin"
   grep -qFx -- 'ConditionPathExists=/dev/sep-bio' "$rearm_dropin"
-  # fprintd's start waits up to 15 s for /dev/sep-bio, and every password prompt
-  # starts fprintd. The kernel never publishes that node on a Mac whose device
-  # tree says it has no sensor (a Mac mini, for one), so skip the wait there.
+  # Upstream now skips the wait when the device tree marks apple,no-biometric-sensor
+  # (omacom/omarchy-mac-pkgs#367). Keep checking that guard stays present, and
+  # also stop waiting on a MacBook Neo without Touch ID (which has no such DT
+  # property and instead reports "absent" once the driver starts).
   local wait_unit="$pkgdir/usr/lib/systemd/system/omarchy-mac-touchid-wait.service"
-  local wait_any='do [ -e "$device" ] || exit 0; done;'
-  local wait_sensor='do [ -e "$device" ] \&\& [ ! -e "$device/of_node/apple,no-biometric-sensor" ] || exit 0; done;'
-  [[ $(grep -cF -- "$wait_any" "$wait_unit") == 1 ]]
-  sed -i 's#do \[ -e "$device" \] || exit 0; done;#'"$wait_sensor"'#' "$wait_unit"
-  ! grep -qF -- "$wait_any" "$wait_unit"
   grep -qF -- '$device/of_node/apple,no-biometric-sensor' "$wait_unit"
-  # A MacBook Neo without Touch ID has no such property. The driver finds out as
-  # it starts and then reports "absent", so stop waiting on that as well.
   local wait_step='-lt 150 ]; do sleep 0.1;'
   local wait_absent='-lt 150 ]; do [ -r "$device/diag/touchid" ] \&\& read -r touchid <"$device/diag/touchid" \&\& [ "$touchid" = absent ] \&\& exit 0; sleep 0.1;'
   [[ $(grep -cF -- "$wait_step" "$wait_unit") == 1 ]]
@@ -126,5 +120,5 @@ if count != 1:
 path.write_text(text.replace(old, new, 1))
 PY
   bash -n "$setup_user"
-  printf '%s\n' '2f8081d2c6e7db10c43233060b6ef442e2939923' > "$pkgdir/usr/share/omarchy-mac/source-revision"
+  printf '%s\n' '7c609e4267d3cc74a5f49203b943dc916e2c83f7' > "$pkgdir/usr/share/omarchy-mac/source-revision"
 }
