@@ -1,6 +1,6 @@
 pkgname=omarchy-aurora
 pkgver=4.6.1
-pkgrel=7
+pkgrel=9
 pkgdesc='Omarchy desktop integration for the shared Aurora ALARM image'
 arch=('aarch64')
 license=('MIT')
@@ -20,7 +20,7 @@ depends=('omarchy' 'omarchy-mac' 'aurora-boot' 'aurora-firstboot' 'linux-aurora'
          # and drawing tablet metadata).
          'linux-firmware-marvell' 'linux-firmware-qlogic'
          'usb_modeswitch' 'modemmanager'
-         'exfatprogs' 'ntfs-3g' 'f2fs-tools' 'xfsprogs' 'udftools'
+         'exfatprogs' 'ntfsprogs' 'f2fs-tools' 'xfsprogs' 'udftools'
          'pcsclite' 'ccid' 'ipp-usb' 'sane-airscan' 'libwacom')
 install=omarchy-aurora.install
 source=()

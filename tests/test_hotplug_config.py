@@ -26,11 +26,17 @@ class HotplugPeripheralTests(unittest.TestCase):
 
     def test_omarchy_aurora_declares_hotplug_peripheral_userspace(self):
         pkgbuild = (ROOT / "packages/omarchy-aurora/PKGBUILD").read_text()
+        self.assertNotIn("'ntfs-3g'", pkgbuild)
         for pkg in ("linux-firmware-marvell", "linux-firmware-qlogic", "usb_modeswitch",
-                    "modemmanager", "exfatprogs", "ntfs-3g", "f2fs-tools", "xfsprogs",
+                    "modemmanager", "exfatprogs", "ntfsprogs", "f2fs-tools", "xfsprogs",
                     "udftools", "pcsclite", "ccid", "ipp-usb", "sane-airscan", "libwacom"):
             with self.subTest(pkg=pkg):
                 self.assertIn(f"'{pkg}'", pkgbuild)
+        preset = (ROOT / "overlay/usr/lib/systemd/system-preset/79-omarchy-aurora.preset").read_text()
+        self.assertIn("enable ModemManager.service", preset)
+        self.assertIn("enable pcscd.socket", preset)
+        install = (ROOT / "packages/omarchy-aurora/omarchy-aurora.install").read_text()
+        self.assertIn("ModemManager.service pcscd.socket", install)
 
 
 if __name__ == "__main__":
