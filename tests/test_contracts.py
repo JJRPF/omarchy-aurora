@@ -146,7 +146,8 @@ class Contracts(unittest.TestCase):
                   'python3 "$root/scripts/check-basics.py" --profile "${profile#arch-}" --esp "$root/out/$profile-installer/esp" \\\n'
                   '  --boot-image "$root/out/$profile-installer/boot.img" --boot-uuid "$boot_uuid" --efi-uuid "$efi_uuid" \\\n'
                   '  --root-uuid "$root_uuid"\n'
-                  'tar --sparse -C "$root/out/$profile-installer" -cf - . | zstd\n')
+                  'tar --sparse -C "$root/out/$profile-installer" -cf - . | zstd -T4 -3 -o "$root/out/$profile-filesystems.tar.zst"\n'
+                  'sha256sum "$root/out/$profile-filesystems.tar.zst" > "$root/out/$profile-filesystems.tar.zst.sha256"\n')
         result = extend(source)
         self.assertIn('size=32G', result)
         self.assertEqual(result.count('/src/scripts/prepare-root'), 1)
@@ -164,13 +165,24 @@ class Contracts(unittest.TestCase):
                       'python3 /src/scripts/check-keys.py "$mountroot"\n'
                       'umount "$mountroot"\n'
                       'python3 /src/scripts/finalize-bundle.py "$root/out/$profile-installer"\n'
-                      'python3 /src/scripts/finalize-bundle.py --tar-stream "$root/out/$profile-installer" | zstd', result)
+                      'archive_sha256=$(\n'
+                      '  python3 /src/scripts/finalize-bundle.py --tar-stream "$root/out/$profile-installer" \\\n'
+                      '    | zstd -T4 -3 \\\n'
+                      '    | tee "$root/out/$profile-filesystems.tar.zst" \\\n'
+                      '    | sha256sum\n'
+                      ')\n'
+                      'archive_sha256=${archive_sha256%% *}\n'
+                      '[[ $archive_sha256 =~ ^[0-9a-f]{64}$ ]]\n'
+                      'printf \'%s  %s\\n\' "$archive_sha256" "$root/out/$profile-filesystems.tar.zst" > "$root/out/$profile-filesystems.tar.zst.sha256"\n', result)
+        self.assertNotIn('sha256sum "$root/out/$profile-filesystems.tar.zst"', result)
         with self.assertRaises(ValueError):
             extend(source.replace('--esp "$root/out/$profile-installer/esp"', '--esp "$root/esp"'))
         with self.assertRaises(ValueError):
             extend(source.replace('size=6G', 'size=8G'))
         with self.assertRaises(ValueError):
             extend(source.replace('userdel -r alarm', 'userdel alarm'))
+        with self.assertRaises(ValueError):
+            extend(source.replace('zstd -T4 -3', 'zstd -T8 -3'))
 
     def test_finalizer_rebuilds_the_uki_after_the_image_layout(self):
         extend = module('extend-finalizer').extend
