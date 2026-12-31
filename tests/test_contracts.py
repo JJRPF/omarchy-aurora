@@ -284,6 +284,13 @@ class Contracts(unittest.TestCase):
                 'ConditionPathExists=/etc/omarchy-mac/touchid-on\n'
                 'ConditionPathExists=/dev/sep-bio-rearm\n'
                 'EOF\n'
+                'install -Dm755 /dev/stdin "$dest/usr/lib/omarchy-mac/m5-display-env" <<\'EOF\'\n'
+                '#!/bin/bash\n'
+                'omarchy-hw-apple-silicon() { true; }\n'
+                'if omarchy-hw-apple-silicon >/dev/null 2>&1; then\n'
+                '  echo MESA_LOADER_DRIVER_OVERRIDE=zink\n'
+                'fi\n'
+                'EOF\n'
             )
             env = dict(os.environ, OMARCHY_MAC_SOURCE=str(src), pkgdir=str(pkgdir))
             subprocess.run(['bash', '-euo', 'pipefail', '-c', f'source "{pkgbuild}" && package'],
@@ -296,6 +303,9 @@ class Contracts(unittest.TestCase):
             self.assertNotIn('/etc/omarchy-mac/touchid-on', dropin)
             self.assertIn('ConditionPathExists=/dev/sep-bio\n', dropin)
             self.assertIn('ConditionPathExists=/dev/sep-bio-rearm\n', dropin)
+            # Mesa picks the GL driver: the M5 session generator sets nothing.
+            generator = pkgdir / 'usr/lib/omarchy-mac/m5-display-env'
+            self.assertEqual(subprocess.run([str(generator)], check=True, capture_output=True, text=True).stdout, '')
             # The wait for the Touch ID device ends at once when the device
             # tree says there is no sensor, and still runs otherwise.
             wait_unit = (pkgdir / 'usr/lib/systemd/system/omarchy-mac-touchid-wait.service').read_text()
