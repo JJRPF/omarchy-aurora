@@ -27,7 +27,7 @@
   },
   "recipes": {
     "repository": "omacom/omarchy-pkgs",
-    "commit": "3e006875a0967663547803ae5431ff82a9644889"
+    "commit": "1ef25cf40b1669f7f0c217b0ba66c4116946af4b"
   },
   "validation": {
     "mac_runtime_tests": [
